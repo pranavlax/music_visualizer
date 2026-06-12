@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+
+# Audio (large/binary — keep out of git; use small clips in samples/ if needed)
+*.mp3
+*.wav
+*.flac
+*.m4a
+*.ogg
+!samples/example.wav
+
+# Generated outputs
+*.html
+outputs/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
