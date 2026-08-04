@@ -2,3 +2,4 @@ librosa>=0.11
 numpy
 plotly
 soundfile
+streamlit

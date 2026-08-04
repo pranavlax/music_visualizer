@@ -4,6 +4,14 @@
 
 ---
 
+## 0. North star — the ideal end state
+
+The file-in/HTML-out tool (Phase 1, built) is a stepping stone, not the destination. The real goal:
+
+> Sing or play a single note into a microphone and watch, **live and with no perceptible delay**, a smooth pitch contour scroll across the screen — one that faithfully shows the true shape of a meend as it happens, in both absolute pitch (Hz / keys) and relative swara (Sa Re Ga Ma..., cents above a chosen tonic). A student or teacher should be able to look at the screen while singing an alaap and immediately see, "that meend undershot," or "that andolan is too wide," the way a tuner shows you're flat — but for glides, not just static notes.
+
+That's the bar: **real-time, single-voice, meend-faithful, dual-axis.** Everything else (harmony overlay, raag-awareness, multi-instrument) is secondary to nailing this core loop. §9 breaks down why this is hard and how we'll get there incrementally instead of trying to build it in one leap.
+
 ## 1. The core reframe: plot pitch, not amplitude
 
 The most important design decision up front: the thing to plot is the **fundamental frequency (F0) traced over time** — a *pitch contour* or *melograph* — **not** a raw audio waveform.
@@ -106,17 +114,63 @@ Audio format note: MP3 decoding needs `ffmpeg` available (librosa uses `soundfil
 **Phase 4 — Raag-aware analysis (stretch)**
 - Highlight the raag's aroha/avaroha swaras; detect characteristic phrases (pakad); flag out-of-raag notes. Lean on Saraga/Essentia tooling and the CompMusic research corpus.
 
-## 8. Suggested immediate next step
+## 8. Suggested immediate next step (superseded)
 
-Build the **Phase 1** script: drop in a WAV/MP3 of a solo alaap, get back an interactive pitch-contour HTML with the Hz/swara toggle. It's ~100 lines, proves the concept end to end, and everything else is incremental on top.
+~~Build the Phase 1 script~~ — **done**: `visualize.py` + `src/pitch.py` + `src/plot.py` produce a pYIN-based pitch contour with an Hz/swara toggle. Current focus moves to §9: the path from that file-in tool to the §0 real-time north star.
+
+## 9. Real-time difficulties, and how we'll tackle them one by one
+
+Going from "upload a file, get a chart" to "sing and watch it live" isn't a bigger version of the same problem — it removes the two things that make Phase 1 easy: **the whole recording in advance**, and **unlimited time to process it.** Below is every real difficulty this introduces, grouped by theme, each with the mitigation or scoping decision that makes it tractable. Treat this as a punch list — we work down it in roughly this order.
+
+### 9.1 Latency vs. accuracy is the central tension
+pYIN as used today is *non-causal*: it looks at the whole clip and Viterbi-decodes the most probable pitch path, including using future frames to fix the past. A live system can't do that — it only has audio *up to now*. Every pitch algorithm also fundamentally needs at least ~2 full pitch periods of signal to estimate a frequency: for a low male Sa around 100 Hz that's ~20ms of unavoidable lookback before an estimate even exists, before any processing time. Meends move fast enough that a window much wider than that starts to visibly smear the glide into a straight line — which defeats the entire point of the tool. The target budget is roughly **30-50ms end-to-end** (capture → estimate → paint) to read as "live" rather than laggy.
+**Mitigation:** switch the live path to a causal, streaming-friendly algorithm — YIN or McLeod's MPM (Pulse) rather than batch pYIN — and treat window size as the main tuning knob, validated by ear/eye against real meends, not just benchmarked in the abstract.
+
+### 9.2 Octave errors have no "future" to lean on
+Batch pYIN's octave-jump repair (see `src/pitch.py::clean_f0`) works by comparing each frame to a rolling median that includes frames *after* it. Live, that correction has to be causal — only past frames are available — which is inherently weaker, especially on breathy tone or the low end of a vocal range where the fundamental is weak relative to the first harmonic (a classic source of octave-up errors).
+**Mitigation:** hysteresis-based causal correction (only jump octaves when several consecutive frames agree), plus a narrower fmin/fmax band set from the user's actual vocal range instead of the generic 65 Hz-1kHz default — the current CLI already exposes `--fmin`/`--fmax`, so this is mostly a live-mode wiring problem, not a new algorithm.
+
+### 9.3 Isolating one voice from everything else in the room
+Real Carnatic/Hindustani practice is rarely truly solo — there's a tanpura drone at minimum, often tabla/mridangam and a shadowing violin. A monophonic tracker will happily lock onto the drone's harmonics or the accompanist instead of the singer.
+**Mitigation:** scope v1 to a **close-miked solo voice** (headset or handheld mic, no drone/tabla in the take) — this is a legitimate, useful product for practice/riyaz sessions, not a cop-out. True source separation for a live signal is a research-grade problem and stays explicitly out of scope until the solo case works well.
+
+### 9.4 The tonic (Sa) needs to be fixed before you sing
+The relative swara view needs a baseline. Auto tonic-detection (Essentia's `TonicIndianArtMusic`) is designed for a full recorded clip, not a live stream that hasn't happened yet.
+**Mitigation:** for live mode, Sa is set explicitly before starting (type a note name, or sing/play a reference tone and hit "set Sa now") — this is simpler than file mode's auto-guess and is the only viable option live. Auto-detection from a drone running in parallel is a real feature but a distinct, later effort (it's a second simultaneous-source problem, same family as §9.3).
+
+### 9.5 Rendering the line so it actually reads as a meend
+Once frames are arriving live, the visual choices matter as much as the algorithm: too much smoothing and every meend looks like a robotic straight ramp (killing the exact thing we're trying to show); too little and jitter/noise makes the line unreadable. Unvoiced gaps from breath pauses mid-phrase need to *not* look like a broken line if the ear still hears one continuous phrase. Scroll speed and vertical scale need to stay stable across an octave jump instead of visually "jumping" the whole plot.
+**Mitigation:** this is an empirical tuning pass, best done once real streaming data exists — build the live capture loop first (§9.1-9.4), then iterate on smoothing window / gap-bridging / scroll behavior against actual meends, ideally with a teacher's eye on whether it "looks right."
+
+### 9.6 Platform choice: prototype in Python, ship in the browser
+Two viable stacks, each with a different tradeoff:
+- **Python** (`sounddevice`/`pyaudio` streaming into the existing `pitch.py` cleanup logic): fastest to prototype — reuses code we already have and trust — but desktop-only and needs local setup.
+- **Browser** (Web Audio API `AudioWorklet`, which processes fixed 128-sample blocks off the UI thread, running a YIN/MPM implementation in JS or WASM): the only route to something shareable with zero install, and WASM pitch code has been measured at roughly 8x faster than plain JS for this kind of DSP — likely necessary to hit the §9.1 latency budget. [`pitchlite`](https://github.com/sevagh/pitchlite) is a working reference implementation of exactly this (WASM + AudioWorklet real-time pitch tracking) worth studying before writing one from scratch.
+**Decision:** prototype the streaming/cleanup/rendering recipe in Python first, where iteration is fastest and the codebase already exists — then port the *validated* algorithm choices to a browser AudioWorklet once we know what "feels right," rather than debugging DSP and UI and a new language simultaneously.
+
+### 9.7 Mic and environment quality
+Consumer mics, room noise, and Bluetooth-audio latency all degrade the signal and the timing budget simultaneously (Bluetooth in particular can add 100-200ms on its own, blowing the §9.1 budget before any processing happens).
+**Mitigation:** a simple amplitude noise-gate so silence/room noise doesn't paint spurious pitch, and a documented recommendation to use a wired mic for live mode — not a technical fix so much as an honest constraint to state up front.
+
+### 9.8 Multi-note harmony stays out of scope
+Nothing here changes the §5 decision: true polyphonic pitch tracking (separating simultaneous notes) is a hard, different problem from single-voice meend tracking. The real-time push doesn't reopen that scoping — it stays deferred.
+
+### Recommended order of attack
+1. **Python live prototype**: mic → streaming YIN/MPM → the existing cleanup/plot pipeline adapted to a scrolling live view. Goal: get *something* live on screen and see how far off "feels right" it is. (§9.1, §9.2, §9.4)
+2. **Solo-voice tuning pass**: lock in fmin/fmax-per-voice, causal octave repair, noise gate, manual Sa entry. (§9.2, §9.3, §9.7)
+3. **Visual tuning pass**: smoothing, gap-bridging, scroll/scale behavior, validated against real meends. (§9.5)
+4. **Browser port**: re-implement the validated recipe as an AudioWorklet + WASM/JS pitch tracker, using `pitchlite` as a reference. (§9.6)
+5. **Stretch**: drone-based auto-Sa, accompaniment-aware isolation, raag-aware overlays (§7 Phase 4).
 
 ---
 
 ### Sources
 - librosa pYIN — https://librosa.org/doc/main/generated/librosa.pyin.html
 - CREPE — https://github.com/marl/crepe
+- CREPE interactive browser demo (TF.js, notes on octave-error tradeoffs at reduced model size) — https://marl.github.io/crepe/
 - Tony — https://www.sonicvisualiser.org/tony/ · https://github.com/sonic-visualiser/tony
 - Sonic Visualiser — https://www.sonicvisualiser.org/
 - MTG Saraga — https://github.com/MTG/saraga
 - Essentia tonal analysis — https://deepwiki.com/MTG/essentia/5.2-tonal-analysis
 - Swara Detector — https://devpost.com/software/swara-detector
+- pitchlite — real-time WASM+AudioWorklet pitch tracking, reference for §9.6 — https://github.com/sevagh/pitchlite
