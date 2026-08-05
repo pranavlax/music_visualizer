@@ -20,6 +20,7 @@ import streamlit as st
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
 
 from pitch import extract_pitch                        # noqa: E402
+from player import build_synced_player_html              # noqa: E402
 from plot import build_figure                           # noqa: E402
 from segment import segment_track                       # noqa: E402
 from swara import parse_tonic, hz_to_note_name           # noqa: E402
@@ -97,8 +98,6 @@ else:
 if audio_bytes is None:
     st.stop()
 
-st.audio(audio_bytes)
-
 track = _extract(audio_bytes, suffix, fmin, fmax, min_confidence, fix_octaves, smooth)
 
 if sa_input.strip():
@@ -122,7 +121,16 @@ if do_segment:
 
 fig = build_figure(track, tonic_hz=tonic_hz, title="Pitch contour",
                     segments=segments, frame_kind=frame_kind)
-st.plotly_chart(fig, width="stretch")
+
+st.caption("Click the contour to jump there. Drag the bar below the chart to scrub playback.")
+player_html = build_synced_player_html(fig, audio_bytes, suffix)
+if hasattr(st, "iframe"):
+    # newer Streamlit: st.iframe replaces components.v1.html, no deprecation warning
+    st.iframe(player_html, height=640)
+else:
+    # older Streamlit (this repo's pinned version, e.g. py3.9 venvs): only path available
+    import streamlit.components.v1 as components
+    components.html(player_html, height=640, scrolling=False)
 
 if segments:
     voiced_segments = [s for s in segments if s.kind != "unvoiced"]
